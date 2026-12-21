@@ -1,0 +1,6 @@
+{
+  "name": "PulsoLive",
+  "description": "Suite web ligera optimizada para Chrome para emitir lives de TikTok con diseño de escenas, animaciones, chat integrado, alertas en tiempo real y control de OBS Studio.",
+  "requestFramePermissions": ["camera", "microphone", "display-capture"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
