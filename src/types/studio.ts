@@ -168,7 +168,10 @@ export interface AlertSettings {
 
 export type ChromaMode = 'none' | 'green' | 'transparent';
 
+export type RtmpProviderId = 'restream' | 'tiktok' | 'custom';
+
 export interface OutputConfig {
+  rtmpProvider: RtmpProviderId;
   rtmpServer: string;
   streamKey: string;
   whipUrl: string;
@@ -177,6 +180,17 @@ export interface OutputConfig {
   micEnabled: boolean;
   systemAudioEnabled: boolean;
   pauseWhenHidden: boolean;
+}
+
+export interface SystemRuntimeStatus {
+  platform: string;
+  arch: string;
+  nodeVersion: string;
+  privateMode: boolean;
+  port: number;
+  ffmpegAvailable: boolean;
+  ffmpegVersion: string | null;
+  activeRelays: number;
 }
 
 export type WorkspaceTab = 'studio' | 'media' | 'alerts' | 'output';

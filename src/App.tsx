@@ -4,10 +4,16 @@ import {
   CameraOff,
   Circle,
   ExternalLink,
+  Maximize2,
   Mic,
   MicOff,
+  Minimize2,
   Monitor,
   MonitorOff,
+  PanelBottomClose,
+  PanelBottomOpen,
+  PanelLeftClose,
+  PanelLeftOpen,
   PanelRightClose,
   PanelRightOpen,
   Square,
@@ -45,6 +51,7 @@ import {
   saveScenes,
 } from './utils/defaultScenes';
 import { obsBridge, ObsStateSnapshot } from './utils/obsWebSocket';
+import { directRtmpClient, DirectRtmpStatus } from './utils/rtmpDirectClient';
 import {
   ChatBridgeStatus,
   createSampleDemoEvent,
@@ -67,8 +74,18 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('studio');
   const [aspect, setAspect] = useState<CanvasAspect>('9:16');
   const [profileId, setProfileId] = useState<PerformanceProfileId>('balanced');
+  const [showLayersDock, setShowLayersDock] = useState(true);
+  const [showInspectorBar, setShowInspectorBar] = useState(true);
   const [showChatDock, setShowChatDock] = useState(true);
   const [cleanOutputMode, setCleanOutputMode] = useState(false);
+
+  const allPanelsHidden = !showLayersDock && !showInspectorBar && !showChatDock;
+  const toggleFocusLayout = () => {
+    const nextShow = allPanelsHidden;
+    setShowLayersDock(nextShow);
+    setShowInspectorBar(nextShow);
+    setShowChatDock(nextShow);
+  };
 
   // Scenes & layers (persisted cleanly in localStorage)
   const [scenes, setScenes] = useState<StudioScene[]>(() => loadSavedScenes());
@@ -127,6 +144,11 @@ export default function App() {
   const [whipStatusMessage, setWhipStatusMessage] = useState<string | undefined>(undefined);
   const whipPcRef = useRef<RTCPeerConnection | null>(null);
 
+  // Direct local FFmpeg RTMP relay (Restream / TikTok without OBS)
+  const [rtmpStatus, setRtmpStatus] = useState<DirectRtmpStatus>('idle');
+  const [rtmpStatusMessage, setRtmpStatusMessage] = useState<string | undefined>(undefined);
+  const [stageDragOver, setStageDragOver] = useState(false);
+
   // Inline notification banner (never uses window.alert)
   const [notice, setNotice] = useState<string | null>(null);
   const showNotice = useCallback((text: string) => {
@@ -182,7 +204,12 @@ export default function App() {
   }, []);
 
   // Broadcast elapsed timer (only ticks while actively broadcasting or recording)
-  const isAnyOutputLive = isBroadcastActive || isRecording || isWhipLive || obsState.streaming;
+  const isAnyOutputLive =
+    isBroadcastActive ||
+    isRecording ||
+    isWhipLive ||
+    obsState.streaming ||
+    rtmpStatus === 'live';
   useEffect(() => {
     if (!isAnyOutputLive) {
       setElapsedSec(0);
@@ -278,6 +305,7 @@ export default function App() {
       micStreamRef.current?.getTracks().forEach((t) => t.stop());
       tiktokChatBridge.disconnect();
       obsBridge.disconnect();
+      directRtmpClient.stop(false);
       audioEngine.dispose();
     };
   }, []);
@@ -668,6 +696,20 @@ export default function App() {
     [activeTab, updateActiveScene, showNotice]
   );
 
+  // Instant Ctrl+V clipboard image paste directly into the active studio scene
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      const files = e.clipboardData?.files;
+      if (files && files.length > 0) {
+        handleUploadFiles(files);
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [handleUploadFiles]);
+
   const handleAddAssetToScene = useCallback(
     (asset: MediaAsset, animation: LayerAnimation) => {
       const id = `layer_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -907,8 +949,50 @@ export default function App() {
     }
   }, [isWhipLive, stopWhipStream, outputConfig, buildOutputMediaStream, profile, showNotice]);
 
-  // Top-bar primary CTA: Start / Stop broadcast session
+  // Direct RTMP relay toggle (Restream / TikTok via local FFmpeg server, zero OBS)
+  const handleToggleDirectRtmp = useCallback(() => {
+    if (rtmpStatus === 'live' || rtmpStatus === 'connecting') {
+      directRtmpClient.stop(true);
+      setRtmpStatus('idle');
+      return;
+    }
+
+    if (!outputConfig.rtmpServer.trim() || !outputConfig.streamKey.trim()) {
+      setActiveTab('output');
+      showNotice('Pega tu clave de Restream o TikTok en "OBS y Salida" para emitir directo.');
+      return;
+    }
+
+    const stream = buildOutputMediaStream();
+    if (!stream) {
+      showNotice('Abre el Estudio para inicializar el lienzo antes de emitir.');
+      return;
+    }
+
+    directRtmpClient.start({
+      stream,
+      rtmpServer: outputConfig.rtmpServer,
+      streamKey: outputConfig.streamKey,
+      fps: profile.fps,
+      videoBitsPerSecond: profile.videoBitsPerSecond,
+      onStatus: (nextStatus, msg) => {
+        setRtmpStatus(nextStatus);
+        setRtmpStatusMessage(msg);
+        if (msg) showNotice(msg);
+      },
+    });
+  }, [rtmpStatus, outputConfig.rtmpServer, outputConfig.streamKey, buildOutputMediaStream, profile, showNotice]);
+
+  // Top-bar primary CTA: Prioritize Direct RTMP key (no OBS), then OBS, then WHIP, then local session
   const handlePrimaryBroadcastToggle = async () => {
+    if (rtmpStatus === 'live' || rtmpStatus === 'connecting') {
+      handleToggleDirectRtmp();
+      return;
+    }
+    if (outputConfig.streamKey.trim()) {
+      handleToggleDirectRtmp();
+      return;
+    }
     if (obsState.status === 'connected') {
       await obsBridge.toggleStream();
       return;
@@ -921,7 +1005,7 @@ export default function App() {
       const next = !prev;
       showNotice(
         next
-          ? 'Sesión de emisión activa. Usa "Vista Limpia" para capturarla en OBS Studio o activa grabación WebM.'
+          ? 'Sesión activa. Pega tu clave de Restream/TikTok en "OBS y Salida" para emitir directo sin OBS.'
           : 'Sesión de emisión finalizada.'
       );
       return next;
@@ -998,13 +1082,15 @@ export default function App() {
             type="button"
             onClick={handlePrimaryBroadcastToggle}
             className={`rounded-md px-4 py-2 text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0 ${
-              isBroadcastActive || isWhipLive || obsState.streaming
+              isBroadcastActive || isWhipLive || obsState.streaming || rtmpStatus === 'live'
                 ? 'bg-[#DC2626] hover:bg-[#B91C1C]'
                 : 'bg-[#FE2C55] hover:bg-[#E1244A]'
             }`}
           >
-            {isBroadcastActive || isWhipLive || obsState.streaming
+            {isBroadcastActive || isWhipLive || obsState.streaming || rtmpStatus === 'live'
               ? `Detener emisión · ${formatElapsed(elapsedSec)}`
+              : rtmpStatus === 'connecting'
+              ? 'Conectando RTMP…'
               : 'Iniciar emisión'}
           </button>
         </div>
@@ -1032,34 +1118,55 @@ export default function App() {
           }`}
         >
           {/* Left Panel: Scenes & Layers */}
-          <LayerPanel
-            scenes={scenes}
-            activeSceneId={activeScene.id}
-            onSelectScene={(id) => {
-              setActiveSceneId(id);
-              setSelectedLayerId(null);
-            }}
-            onCreateScene={handleCreateScene}
-            onDuplicateScene={handleDuplicateScene}
-            onDeleteScene={handleDeleteScene}
-            layers={activeScene.layers}
-            selectedLayerId={selectedLayerId}
-            onSelectLayer={setSelectedLayerId}
-            onAddLayer={handleAddLayer}
-            onUploadFiles={handleUploadFiles}
-            onUpdateLayer={handleUpdateLayer}
-            onMoveLayer={handleMoveLayer}
-            onDeleteLayer={handleDeleteLayer}
-            screenActive={Boolean(screenVideoEl)}
-            cameraActive={Boolean(cameraVideoEl)}
-          />
+          {showLayersDock && (
+            <LayerPanel
+              scenes={scenes}
+              activeSceneId={activeScene.id}
+              onSelectScene={(id) => {
+                setActiveSceneId(id);
+                setSelectedLayerId(null);
+              }}
+              onCreateScene={handleCreateScene}
+              onDuplicateScene={handleDuplicateScene}
+              onDeleteScene={handleDeleteScene}
+              layers={activeScene.layers}
+              selectedLayerId={selectedLayerId}
+              onSelectLayer={setSelectedLayerId}
+              onAddLayer={handleAddLayer}
+              onUploadFiles={handleUploadFiles}
+              onUpdateLayer={handleUpdateLayer}
+              onMoveLayer={handleMoveLayer}
+              onDeleteLayer={handleDeleteLayer}
+              screenActive={Boolean(screenVideoEl)}
+              cameraActive={Boolean(cameraVideoEl)}
+            />
+          )}
 
           {/* Center: Studio Toolbar + Canvas Stage + Precision Layer Inspector */}
           <section className="flex min-w-0 flex-1 flex-col bg-[#0B0D11]">
             {/* Studio Workspace Toolbar */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#222733] bg-[#0F1219] px-4 py-2.5">
-              {/* Left controls: Aspect + Resource Profile */}
+              {/* Left controls: Left sidebar toggle + Aspect + Resource Profile */}
               <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setShowLayersDock((v) => !v)}
+                  aria-pressed={showLayersDock}
+                  aria-label={showLayersDock ? 'Ocultar panel de escenas y capas' : 'Mostrar panel de escenas y capas'}
+                  title={showLayersDock ? 'Ocultar panel izquierdo (Escenas y Capas)' : 'Mostrar panel izquierdo (Escenas y Capas)'}
+                  className={`flex h-8 w-8 items-center justify-center rounded-md border transition-colors ${
+                    showLayersDock
+                      ? 'border-[#262B38] bg-[#161A23] text-[#CBD2E1] hover:text-white'
+                      : 'border-[#FE2C55]/60 bg-[#FE2C55]/15 text-white'
+                  }`}
+                >
+                  {showLayersDock ? (
+                    <PanelLeftClose className="h-4 w-4" />
+                  ) : (
+                    <PanelLeftOpen className="h-4 w-4" />
+                  )}
+                </button>
+
                 <div className="flex items-center gap-0.5 rounded-md bg-[#171B24] p-0.5">
                   <button
                     type="button"
@@ -1176,23 +1283,88 @@ export default function App() {
                   <span className="hidden lg:inline">Vista OBS</span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => setShowChatDock((v) => !v)}
-                  title={showChatDock ? 'Ocultar panel de chat' : 'Mostrar panel de chat'}
-                  className="flex h-8 w-8 items-center justify-center rounded-md border border-[#262B38] bg-[#161A23] text-[#CBD2E1] hover:text-white"
-                >
-                  {showChatDock ? (
-                    <PanelRightClose className="h-4 w-4" />
-                  ) : (
-                    <PanelRightOpen className="h-4 w-4" />
-                  )}
-                </button>
+                {/* Panel visibility group for clean workspace */}
+                <div className="flex items-center gap-1 border-l border-[#222733] pl-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowInspectorBar((v) => !v)}
+                    aria-pressed={showInspectorBar}
+                    aria-label={showInspectorBar ? 'Ocultar barra inferior de propiedades' : 'Mostrar barra inferior de propiedades'}
+                    title={showInspectorBar ? 'Ocultar propiedades inferiores' : 'Mostrar propiedades inferiores'}
+                    className={`flex h-8 w-8 items-center justify-center rounded-md border transition-colors ${
+                      showInspectorBar
+                        ? 'border-[#262B38] bg-[#161A23] text-[#CBD2E1] hover:text-white'
+                        : 'border-[#FE2C55]/60 bg-[#FE2C55]/15 text-white'
+                    }`}
+                  >
+                    {showInspectorBar ? (
+                      <PanelBottomClose className="h-4 w-4" />
+                    ) : (
+                      <PanelBottomOpen className="h-4 w-4" />
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={toggleFocusLayout}
+                    aria-pressed={allPanelsHidden}
+                    aria-label={allPanelsHidden ? 'Mostrar todos los paneles' : 'Ocultar todos los paneles'}
+                    title={allPanelsHidden ? 'Restaurar todos los paneles' : 'Vista limpia (ocultar todas las barras)'}
+                    className={`flex h-8 w-8 items-center justify-center rounded-md border transition-colors ${
+                      allPanelsHidden
+                        ? 'border-[#FE2C55]/60 bg-[#FE2C55]/15 text-white'
+                        : 'border-[#262B38] bg-[#161A23] text-[#CBD2E1] hover:text-white'
+                    }`}
+                  >
+                    {allPanelsHidden ? (
+                      <Minimize2 className="h-3.5 w-3.5" />
+                    ) : (
+                      <Maximize2 className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowChatDock((v) => !v)}
+                    aria-pressed={showChatDock}
+                    aria-label={showChatDock ? 'Ocultar panel de chat' : 'Mostrar panel de chat'}
+                    title={showChatDock ? 'Ocultar panel derecho (Chat y Alertas)' : 'Mostrar panel derecho (Chat y Alertas)'}
+                    className={`flex h-8 w-8 items-center justify-center rounded-md border transition-colors ${
+                      showChatDock
+                        ? 'border-[#262B38] bg-[#161A23] text-[#CBD2E1] hover:text-white'
+                        : 'border-[#FE2C55]/60 bg-[#FE2C55]/15 text-white'
+                    }`}
+                  >
+                    {showChatDock ? (
+                      <PanelRightClose className="h-4 w-4" />
+                    ) : (
+                      <PanelRightOpen className="h-4 w-4" />
+                    )}
+                  </button>
+                </div>
               </div>
             </div>
 
-            {/* Hardware-Accelerated Interactive Canvas Stage */}
-            <div className="min-h-0 flex-1 overflow-hidden">
+            {/* Hardware-Accelerated Interactive Canvas Stage (supports direct file Drag & Drop) */}
+            <div
+              onDragOver={(e) => {
+                if (e.dataTransfer.types.includes('Files')) {
+                  e.preventDefault();
+                  setStageDragOver(true);
+                }
+              }}
+              onDragLeave={() => setStageDragOver(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setStageDragOver(false);
+                if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                  handleUploadFiles(e.dataTransfer.files);
+                }
+              }}
+              className={`relative min-h-0 flex-1 overflow-hidden ${
+                stageDragOver ? 'ring-2 ring-inset ring-[#FE2C55]' : ''
+              }`}
+            >
               <CanvasStage
                 scene={activeScene}
                 aspect={aspect}
@@ -1217,10 +1389,12 @@ export default function App() {
             </div>
 
             {/* Compact Precision Layer Inspector */}
-            <InspectorPanel
-              layer={selectedLayer}
-              onUpdateLayer={handleUpdateLayer}
-            />
+            {showInspectorBar && (
+              <InspectorPanel
+                layer={selectedLayer}
+                onUpdateLayer={handleUpdateLayer}
+              />
+            )}
           </section>
 
           {/* Right Panel: Integrated TikTok Live Chat & Real-Time Alerts */}
@@ -1309,6 +1483,9 @@ export default function App() {
             isWhipLive={isWhipLive}
             whipStatusMessage={whipStatusMessage}
             onToggleWhipStream={handleToggleWhipStream}
+            rtmpStatus={rtmpStatus}
+            rtmpStatusMessage={rtmpStatusMessage}
+            onToggleDirectRtmp={handleToggleDirectRtmp}
           />
         )}
       </main>

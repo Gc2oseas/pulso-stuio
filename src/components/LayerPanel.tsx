@@ -206,7 +206,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = React.memo(({
         <input
           ref={fileInputRef}
           type="file"
-          accept="image/*,video/*"
+          accept=".png,.jpg,.jpeg,.webp,.gif,.svg,.mp4,.webm,.mov,.mkv"
           multiple
           className="hidden"
           onChange={(e) => {

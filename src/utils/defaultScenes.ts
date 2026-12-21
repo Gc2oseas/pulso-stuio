@@ -249,7 +249,8 @@ export const DEFAULT_ALERT_SETTINGS: AlertSettings = {
 };
 
 export const DEFAULT_OUTPUT_CONFIG: OutputConfig = {
-  rtmpServer: 'rtmp://push-rtmp-f5.tiktokv.com/stage/',
+  rtmpProvider: 'restream',
+  rtmpServer: 'rtmp://live.restream.io/live/',
   streamKey: '',
   whipUrl: '',
   whipToken: '',

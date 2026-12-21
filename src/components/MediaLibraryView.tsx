@@ -67,7 +67,7 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
           <input
             ref={inputRef}
             type="file"
-            accept="image/*,video/*"
+            accept=".png,.jpg,.jpeg,.webp,.gif,.svg,.mp4,.webm,.mov,.mkv"
             multiple
             className="hidden"
             onChange={(e) => {
@@ -123,6 +123,8 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
                 <img
                   src={asset.src}
                   alt={asset.name}
+                  loading="lazy"
+                  decoding="async"
                   referrerPolicy="no-referrer"
                   className="h-full w-full object-cover"
                 />
